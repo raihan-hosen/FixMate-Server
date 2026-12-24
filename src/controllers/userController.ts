@@ -74,3 +74,30 @@ export async function updateMyProfile(req: Request, res: Response, next: NextFun
     next(err);
   }
 }
+
+/** POST /api/users/plan — create a Stripe Checkout (subscription) URL for the Pro plan. */
+export async function createProPlanCheckout(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { getStripe } = await import("../config/stripe.js");
+    const clientUrl = (process.env.CLIENT_URL ?? "http://localhost:3000").replace(/\/$/, "");
+    const session = await getStripe().checkout.sessions.create({
+      mode: "subscription",
+      line_items: [
+        {
+          price_data: {
+            currency: "usd",
+            product_data: { name: "FixMate Pro" },
+            unit_amount: 990,
+          },
+        },
+      ],
+      success_url: `${clientUrl}/`,
+      cancel_url: `${clientUrl}/`,
+      metadata: { userId: req.user?.userId ?? "", email: req.user?.email ?? "", plan: "pro" },
+    });
+    if (!session.url) throw new Error("Stripe did not return a checkout URL");
+    res.status(201).json({ success: true, data: { url: session.url } });
+  } catch (err) {
+    next(err);
+  }
+}

@@ -18,6 +18,24 @@ function parseObjectId(id: string): ObjectId | null {
   return ObjectId.isValid(id) ? new ObjectId(id) : null;
 }
 
+/** Attach each service's owning technician plan ('free' | 'pro'). */
+async function attachTechnicianPlans(services: Service[]): Promise<Service[]> {
+  if (services.length === 0) return services;
+  const emails = [...new Set(services.map((s) => s.technicianEmail).filter(Boolean))] as string[];
+  const users = await getUserCollection()
+    .find({ email: { $in: emails } })
+    .toArray();
+  const planByEmail = new Map(users.map((u) => [u.email, u.plan ?? "free"]));
+  return services.map((s) => ({ ...s, technicianPlan: planByEmail.get(s.technicianEmail) ?? "free" }));
+}
+
+/** Attach the owning technician's plan to a single service. */
+async function attachTechnicianPlan(service: Service): Promise<Service> {
+  if (!service.technicianEmail) return service;
+  const user = await getUserCollection().findOne({ email: service.technicianEmail });
+  return { ...service, technicianPlan: user?.plan ?? "free" };
+}
+
 /** GET /api/services — public, approved + available only, MongoDB search/filter/sort. */
 export async function getServices(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -26,7 +44,7 @@ export async function getServices(req: Request, res: Response, next: NextFunctio
       isAvailable: true,
     };
 
-    const { search, category, serviceMode, sort, limit } = req.query;
+    const { search, category, serviceMode, sort, limit, skip } = req.query;
     if (typeof search === "string" && search.trim()) {
       const regex = new RegExp(escapeRegExp(search.trim()), "i");
       filter.$or = [{ title: regex }, { category: regex }];
@@ -49,13 +67,18 @@ export async function getServices(req: Request, res: Response, next: NextFunctio
       .find(filter)
       .sort(sortOption ?? { createdAt: -1 });
 
+    const parsedSkip = Number(skip);
+    if (Number.isInteger(parsedSkip) && parsedSkip >= 0) {
+      cursor = cursor.skip(parsedSkip);
+    }
+
     const parsedLimit = Number(limit);
     if (Number.isInteger(parsedLimit) && parsedLimit > 0) {
       cursor = cursor.limit(Math.min(parsedLimit, 100));
     }
 
     const services = await cursor.toArray();
-    res.status(200).json({ success: true, data: services });
+    res.status(200).json({ success: true, data: await attachTechnicianPlans(services) });
   } catch (err) {
     next(err);
   }
@@ -84,11 +107,12 @@ export async function getServiceById(req: Request, res: Response, next: NextFunc
       { email: service.technicianEmail },
       { projection: { name: 1, image: 1, area: 1, bio: 1 } },
     );
+    const serviceWithPlan = await attachTechnicianPlan(service);
 
     res.status(200).json({
       success: true,
       data: {
-        ...service,
+        ...serviceWithPlan,
         technician: {
           name: technicianUser?.name ?? service.technicianName,
           image: technicianUser?.image ?? "",
@@ -179,6 +203,21 @@ export async function createService(req: Request, res: Response, next: NextFunct
       return;
     }
 
+    // Free plan limit: at most 3 services.
+    const requester = await getUserCollection().findOne({ email: req.user?.email });
+    if ((requester?.plan ?? "free") === "free") {
+      const existingCount = await getServicesCollection().countDocuments({
+        technicianEmail: req.user?.email,
+      });
+      if (existingCount >= 3) {
+        res.status(400).json({
+          success: false,
+          message: "Free plan allows up to 3 services. Upgrade to Pro for unlimited services.",
+        });
+        return;
+      }
+    }
+
     const service: Service = {
       title: input.title as string,
       category: input.category as ServiceCategory,
@@ -211,7 +250,7 @@ export async function getMyServices(req: Request, res: Response, next: NextFunct
       .find({ technicianEmail: req.user?.email })
       .sort({ createdAt: -1 })
       .toArray();
-    res.status(200).json({ success: true, data: services });
+    res.status(200).json({ success: true, data: await attachTechnicianPlans(services) });
   } catch (err) {
     next(err);
   }

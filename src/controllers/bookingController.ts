@@ -113,6 +113,7 @@ export async function createBooking(req: Request, res: Response, next: NextFunct
       paymentStatus: "unpaid",
       createdAt: now,
       updatedAt: now,
+      statusHistory: [{ status: "requested", changedAt: now.toISOString() }],
     };
 
     const result = await getBookingsCollection().insertOne(booking);
@@ -169,9 +170,15 @@ export async function cancelBooking(req: Request, res: Response, next: NextFunct
       return;
     }
 
+    const updatedAt = new Date();
     const updated = await getBookingsCollection().findOneAndUpdate(
       { _id: booking._id },
-      { $set: { status: "cancelled" as const, updatedAt: new Date() } },
+      {
+        $set: { status: "cancelled" as const, updatedAt },
+        $push: {
+          statusHistory: { status: "cancelled", changedAt: updatedAt.toISOString() },
+        },
+      },
       { returnDocument: "after" },
     );
     res.status(200).json({ success: true, data: updated });
@@ -269,6 +276,73 @@ export async function updateBookingStatus(req: Request, res: Response, next: Nex
       { returnDocument: "after" },
     );
     res.status(200).json({ success: true, data: updated });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** PATCH /api/bookings/:id/rating — customer only; only completed+paid bookings can be rated. */
+export async function setBookingRating(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const booking = await getBookingOr404(req, res);
+    if (!booking) return;
+
+    if (booking.customerEmail !== req.user?.email) {
+      res.status(403).json({ success: false, message: "You can only rate your own bookings" });
+      return;
+    }
+    if (booking.status !== "completed" || booking.paymentStatus !== "paid") {
+      res.status(400).json({ success: false, message: "Only completed and paid bookings can be rated" });
+      return;
+    }
+
+    const body = req.body as { rating?: number; review?: string };
+    const rating = body.rating;
+    if (typeof rating !== "number" || !Number.isInteger(rating) || rating < 1 || rating > 5) {
+      res.status(400).json({ success: false, message: "rating must be an integer between 1 and 5" });
+      return;
+    }
+    const review = typeof body.review === "string" ? body.review.trim() : "";
+
+    const updated = await getBookingsCollection().findOneAndUpdate(
+      { _id: booking._id },
+      { $set: { rating, review, updatedAt: new Date() } },
+      { returnDocument: "after" },
+    );
+    res.status(200).json({ success: true, data: updated });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** GET /api/bookings/ratings — all bookings that have a rating (for average rating display). */
+export async function getRatedBookings(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const bookings = await getBookingsCollection()
+      .find({ rating: { $exists: true } })
+      .toArray();
+    const rated = bookings.filter((b) => typeof b.rating === "number");
+    res.status(200).json({ success: true, data: rated });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** GET /api/bookings/:id — get a single booking by ID. */
+export async function getBookingById(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { id } = req.params;
+    const objectId = parseObjectId(id);
+    if (!objectId) {
+      res.status(404).json({ success: false, message: "Booking not found" });
+      return;
+    }
+    const booking = await getBookingsCollection().findOne({ _id: objectId });
+    if (!booking) {
+      res.status(404).json({ success: false, message: "Booking not found" });
+      return;
+    }
+    res.status(200).json({ success: true, data: booking });
   } catch (err) {
     next(err);
   }

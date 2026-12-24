@@ -45,6 +45,7 @@ export interface User {
   area: string;
   bio: string;
   image: string;
+  plan?: "free" | "pro";
   emailVerified?: boolean;
   createdAt?: Date;
   updatedAt?: Date;
@@ -66,6 +67,8 @@ export interface Service {
   approvalStatus: ApprovalStatus;
   isAvailable: boolean;
   createdAt: Date;
+  /** Plan of the owning technician ('free' | 'pro'). */
+  technicianPlan?: "free" | "pro";
 }
 
 export interface Booking {
@@ -97,11 +100,16 @@ export interface Booking {
   paymentStatus: BookingPaymentStatus;
   createdAt?: Date;
   updatedAt?: Date;
+  /** Pipeline audit trail: one entry per status change. */
+  statusHistory?: { status: string; changedAt: string }[];
+  /** Set once the booking is paid (customer review, 1-5). */
+  rating?: number;
+  review?: string;
 }
 
 export interface Payment {
   _id?: ObjectId | string;
-  bookingId: ObjectId | string;
+  bookingId?: ObjectId | string;
   serviceTitle: string;
   customerId?: ObjectId | string;
   customerName: string;

@@ -1,7 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 import { ObjectId } from "mongodb";
 import type Stripe from "stripe";
-import { getBookingsCollection, getPaymentsCollection } from "../config/db.js";
+import { getBookingsCollection, getPaymentsCollection, getUserCollection } from "../config/db.js";
 import { getStripe, getWebhookSecret } from "../config/stripe.js";
 import type { Booking, Payment } from "../types/models.js";
 
@@ -74,9 +74,15 @@ export async function savePaidPayment(session: Stripe.Checkout.Session): Promise
   }
 
   if (booking.paymentStatus !== "paid") {
+    const paidAt = new Date();
     await getBookingsCollection().updateOne(
       { _id: booking._id },
-      { $set: { paymentStatus: "paid", updatedAt: new Date() } },
+      {
+        $set: { paymentStatus: "paid", updatedAt: paidAt },
+        $push: {
+          statusHistory: { status: "paid", changedAt: paidAt.toISOString() },
+        },
+      },
     );
   }
 
@@ -245,6 +251,12 @@ export async function handleStripeWebhook(req: Request, res: Response, next: Nex
         }
         break;
       }
+      case "customer.subscription.updated":
+      case "customer.subscription.deleted": {
+        const subscription = event.data.object as Stripe.Subscription;
+        await applyProSubscription(subscription);
+        break;
+      }
       case "checkout.session.expired":
         // Nothing to record — the booking simply remains unpaid.
         break;
@@ -254,6 +266,104 @@ export async function handleStripeWebhook(req: Request, res: Response, next: Nex
     }
 
     res.status(200).json({ success: true, received: true });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * Keep the user's plan in sync with the Stripe subscription, and record
+ * the Pro subscription payment in the payments collection (idempotent).
+ */
+async function applyProSubscription(subscription: Stripe.Subscription): Promise<void> {
+  const customerId = subscription.customer as string;
+  let email: string | null = null;
+  try {
+    const retrieved = await getStripe().customers.retrieve(customerId);
+    email = (retrieved as { email?: string }).email ?? null;
+  } catch {
+    return;
+  }
+  if (!email) return;
+
+  const active = subscription.status === "active";
+  await getUserCollection().updateOne(
+    { email },
+    { $set: { plan: active ? "pro" : "free" } },
+  );
+
+  if (!active) return;
+
+  // Record the subscription payment (idempotent by stripeSessionId).
+  const existing = await getPaymentsCollection().findOne({ stripeSessionId: subscription.id });
+  if (existing) return;
+
+  const user = await getUserCollection().findOne({ email });
+  if (!user) return;
+
+  let unitAmount = 990;
+  try {
+    const li = typeof subscription.latest_invoice === "string" ? undefined : subscription.latest_invoice;
+    if (li && typeof li.amount_paid === "number") {
+      unitAmount = li.amount_paid;
+    }
+  } catch {
+    // fall back to the default amount
+  }
+  const payment: Payment = {
+    serviceTitle: "FixMate Pro plan",
+    customerId: user._id,
+    customerName: user.name,
+    customerEmail: email,
+    technicianName: "",
+    technicianEmail: "",
+    amount: unitAmount / 100,
+    currency: "usd",
+    transactionId: subscription.id,
+    stripeSessionId: subscription.id,
+    paymentStatus: "paid",
+    paidAt: new Date(),
+  };
+  try {
+    await getPaymentsCollection().insertOne(payment);
+  } catch (err) {
+    if (!isDuplicateKeyError(err)) throw err;
+  }
+}
+
+/** GET /api/payments/invoice/:id — generate a PDF invoice for a payment. */
+export async function getPaymentInvoice(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { id } = req.params;
+    const payments = getPaymentsCollection();
+    const payment = await payments.findOne({ _id: new require("mongodb").ObjectId(id) });
+    if (!payment) {
+      res.status(404).json({ success: false, message: "Payment not found" });
+      return;
+    }
+
+    const PDFDocument = require("pdfkit");
+    const doc = new PDFDocument({ margin: 50 });
+    const chunks: Buffer[] = [];
+    const attach = (chunk: Buffer) => chunks.push(chunk);
+
+    doc.on("data", attach);
+    doc.on("end", () => {
+      const buffers = Buffer.concat(chunks);
+      res.type("application/pdf");
+      res.setHeader("Content-Disposition", `attachment; filename="invoice-${payment._id}.pdf"`);
+      res.send(buffers);
+    });
+
+    doc.fontSize(20).text("FixMate Invoice", { align: "center" });
+    doc.fontSize(12).text(`Payment ID: ${payment._id}`, { align: "center" });
+    doc.text(`Customer: ${payment.customerName} (${payment.customerEmail})`);
+    techText = `Technician: ${payment.technicianName ?? "N/A"}`;
+    doc.text(`Service: ${payment.serviceTitle}`);
+    doc.text(`Amount: $${payment.amount}`);
+    doc.text(`Transaction ID: ${payment.transactionId}`);
+    doc.text(`Paid At: ${payment.paidAt.toLocaleDateString()}`);
+    doc.end();
   } catch (err) {
     next(err);
   }
