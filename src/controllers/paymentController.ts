@@ -334,35 +334,39 @@ async function applyProSubscription(subscription: Stripe.Subscription): Promise<
 /** GET /api/payments/invoice/:id — generate a PDF invoice for a payment. */
 export async function getPaymentInvoice(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { id } = req.params;
-    const payments = getPaymentsCollection();
-    const payment = await payments.findOne({ _id: new require("mongodb").ObjectId(id) });
+    const id = req.params.id as string;
+    const objectId = parseObjectId(id);
+    if (!objectId) {
+      res.status(404).json({ success: false, message: "Payment not found" });
+      return;
+    }
+    const payment = await getPaymentsCollection().findOne({ _id: objectId });
     if (!payment) {
       res.status(404).json({ success: false, message: "Payment not found" });
       return;
     }
 
-    const PDFDocument = require("pdfkit");
+    // @ts-ignore - pdfkit types may not be installed in all environments
+    const { default: PDFDocument } = await import("pdfkit");
     const doc = new PDFDocument({ margin: 50 });
     const chunks: Buffer[] = [];
-    const attach = (chunk: Buffer) => chunks.push(chunk);
-
-    doc.on("data", attach);
+    doc.on("data", (chunk: Buffer) => chunks.push(chunk));
     doc.on("end", () => {
-      const buffers = Buffer.concat(chunks);
+      const buffer = Buffer.concat(chunks);
       res.type("application/pdf");
-      res.setHeader("Content-Disposition", `attachment; filename="invoice-${payment._id}.pdf"`);
-      res.send(buffers);
+      res.setHeader("Content-Disposition", `attachment; filename="invoice-${String(payment._id)}.pdf"`);
+      res.send(buffer);
     });
 
     doc.fontSize(20).text("FixMate Invoice", { align: "center" });
-    doc.fontSize(12).text(`Payment ID: ${payment._id}`, { align: "center" });
+    doc.moveDown();
+    doc.fontSize(12).text(`Payment ID: ${String(payment._id)}`);
     doc.text(`Customer: ${payment.customerName} (${payment.customerEmail})`);
-    techText = `Technician: ${payment.technicianName ?? "N/A"}`;
+    doc.text(`Technician: ${payment.technicianName || "N/A"}`);
     doc.text(`Service: ${payment.serviceTitle}`);
-    doc.text(`Amount: $${payment.amount}`);
+    doc.text(`Amount: $${Number(payment.amount).toFixed(2)}`);
     doc.text(`Transaction ID: ${payment.transactionId}`);
-    doc.text(`Paid At: ${payment.paidAt.toLocaleDateString()}`);
+    doc.text(`Paid At: ${new Date(payment.paidAt).toLocaleString()}`);
     doc.end();
   } catch (err) {
     next(err);

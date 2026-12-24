@@ -2,6 +2,7 @@ import { Router } from "express";
 import {
   createCheckoutSession,
   getMyPayments,
+  getPaymentInvoice,
   verifyPayment,
 } from "../controllers/paymentController.js";
 import { verifyCustomer, verifyToken } from "../middlewares/auth.js";
@@ -13,5 +14,6 @@ const router = Router();
 router.post("/create-checkout-session", verifyToken, verifyCustomer, createCheckoutSession);
 router.get("/verify", verifyToken, verifyCustomer, verifyPayment);
 router.get("/my", verifyToken, verifyCustomer, getMyPayments);
+router.get("/invoice/:id", verifyToken, verifyCustomer, getPaymentInvoice);
 
 export default router;
