@@ -1,6 +1,7 @@
 import cors from "cors";
 import express from "express";
 import { errorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
+import bookingRoutes from "./routes/bookingRoutes.js";
 import serviceRoutes from "./routes/serviceRoutes.js";
 
 const app = express();
@@ -19,6 +20,7 @@ app.get("/api/health", (_req, res) => {
 });
 
 app.use("/api/services", serviceRoutes);
+app.use("/api/bookings", bookingRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

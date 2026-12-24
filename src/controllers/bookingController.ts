@@ -1,0 +1,181 @@
+import type { NextFunction, Request, Response } from "express";
+import { ObjectId } from "mongodb";
+import { getBookingsCollection, getServicesCollection } from "../config/db.js";
+import type { Booking } from "../types/models.js";
+
+const ACTIVE_STATUSES: Booking["status"][] = ["requested", "accepted", "in-progress"];
+
+function parseObjectId(id: string): ObjectId | null {
+  return ObjectId.isValid(id) ? new ObjectId(id) : null;
+}
+
+function startOfToday(): Date {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
+/** POST /api/bookings — customer only; snapshots the service, blocks duplicates. */
+export async function createBooking(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const body = (req.body ?? {}) as {
+      serviceId?: unknown;
+      address?: unknown;
+      preferredDate?: unknown;
+      problemDescription?: unknown;
+      customerPhone?: unknown;
+    };
+
+    if (typeof body.serviceId !== "string" || !body.serviceId) {
+      res.status(400).json({ success: false, message: "serviceId is required" });
+      return;
+    }
+    const serviceObjectId = parseObjectId(body.serviceId);
+    if (!serviceObjectId) {
+      res.status(404).json({ success: false, message: "Service not found or not available" });
+      return;
+    }
+
+    const service = await getServicesCollection().findOne({
+      _id: serviceObjectId,
+      approvalStatus: "approved",
+      isAvailable: true,
+    });
+    if (!service) {
+      res.status(404).json({ success: false, message: "Service not found or not available" });
+      return;
+    }
+
+    if (service.technicianEmail === req.user?.email) {
+      res.status(403).json({ success: false, message: "You cannot book your own service" });
+      return;
+    }
+
+    if (typeof body.address !== "string" || !body.address.trim()) {
+      res.status(400).json({ success: false, message: "address is required" });
+      return;
+    }
+
+    const preferredDate = new Date(body.preferredDate as string);
+    if (typeof body.preferredDate !== "string" || Number.isNaN(preferredDate.getTime())) {
+      res.status(400).json({ success: false, message: "preferredDate must be a valid date" });
+      return;
+    }
+    const day = new Date(preferredDate);
+    day.setHours(0, 0, 0, 0);
+    if (day < startOfToday()) {
+      res.status(400).json({ success: false, message: "preferredDate must be today or in the future" });
+      return;
+    }
+
+    if (typeof body.problemDescription !== "string" || body.problemDescription.trim().length < 20) {
+      res.status(400).json({
+        success: false,
+        message: "problemDescription must be at least 20 characters",
+      });
+      return;
+    }
+
+    const duplicate = await getBookingsCollection().findOne({
+      customerEmail: req.user?.email,
+      serviceId: service._id,
+      status: { $in: ACTIVE_STATUSES },
+    });
+    if (duplicate) {
+      res.status(409).json({
+        success: false,
+        message: "You already have an active booking for this service",
+      });
+      return;
+    }
+
+    const now = new Date();
+    const booking: Booking = {
+      serviceId: service._id,
+      serviceTitle: service.title,
+      serviceCategory: service.category,
+      serviceImage: service.image,
+      basePrice: service.basePrice,
+      estimatedDuration: service.estimatedDuration,
+      serviceMode: service.serviceMode,
+      technicianId: service.technicianId,
+      technicianName: service.technicianName,
+      technicianEmail: service.technicianEmail,
+      customerId: req.user?.userId,
+      customerName: req.user?.name ?? "",
+      customerEmail: req.user?.email ?? "",
+      customerPhone: typeof body.customerPhone === "string" ? body.customerPhone : undefined,
+      address: body.address.trim(),
+      preferredDate,
+      problemDescription: body.problemDescription.trim(),
+      status: "requested",
+      finalAmount: service.basePrice,
+      paymentStatus: "unpaid",
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const result = await getBookingsCollection().insertOne(booking);
+    const created = await getBookingsCollection().findOne({ _id: result.insertedId });
+    res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** GET /api/bookings/my — customer's own bookings only. */
+export async function getMyBookings(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const bookings = await getBookingsCollection()
+      .find({ customerEmail: req.user?.email })
+      .sort({ createdAt: -1 })
+      .toArray();
+    res.status(200).json({ success: true, data: bookings });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** Load a booking by id; returns null after responding 404. */
+async function getBookingOr404(req: Request, res: Response): Promise<Booking | null> {
+  const objectId = parseObjectId(req.params.id as string);
+  if (!objectId) {
+    res.status(404).json({ success: false, message: "Booking not found" });
+    return null;
+  }
+  const booking = await getBookingsCollection().findOne({ _id: objectId });
+  if (!booking) {
+    res.status(404).json({ success: false, message: "Booking not found" });
+    return null;
+  }
+  return booking;
+}
+
+/** PATCH /api/bookings/:id/cancel — owner only, only while status is 'requested'. */
+export async function cancelBooking(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const booking = await getBookingOr404(req, res);
+    if (!booking) return;
+
+    if (booking.customerEmail !== req.user?.email) {
+      res.status(403).json({ success: false, message: "You can only cancel your own bookings" });
+      return;
+    }
+    if (booking.status !== "requested") {
+      res.status(400).json({
+        success: false,
+        message: `Only requested bookings can be cancelled (current status: ${booking.status})`,
+      });
+      return;
+    }
+
+    const updated = await getBookingsCollection().findOneAndUpdate(
+      { _id: booking._id },
+      { $set: { status: "cancelled" as const, updatedAt: new Date() } },
+      { returnDocument: "after" },
+    );
+    res.status(200).json({ success: true, data: updated });
+  } catch (err) {
+    next(err);
+  }
+}
