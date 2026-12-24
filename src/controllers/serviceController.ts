@@ -1,7 +1,12 @@
 import type { NextFunction, Request, Response } from "express";
 import { ObjectId } from "mongodb";
 import { getServicesCollection, getUserCollection } from "../config/db.js";
-import type { ServiceMode } from "../types/models.js";
+import {
+  SERVICE_CATEGORIES,
+  type Service,
+  type ServiceCategory,
+  type ServiceMode,
+} from "../types/models.js";
 
 const SERVICE_MODES: ServiceMode[] = ["onsite", "pickup", "remote"];
 
@@ -92,6 +97,182 @@ export async function getServiceById(req: Request, res: Response, next: NextFunc
         },
       },
     });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ----- Technician-protected handlers ---------------------------------------
+
+const EDITABLE_FIELDS = [
+  "title",
+  "category",
+  "description",
+  "image",
+  "basePrice",
+  "estimatedDuration",
+  "serviceMode",
+  "serviceArea",
+] as const;
+
+type ServiceInput = Partial<Pick<Service, (typeof EDITABLE_FIELDS)[number]>>;
+
+function validateServiceInput(input: ServiceInput, { partial }: { partial: boolean }): string | null {
+  const required: (keyof ServiceInput)[] = partial
+    ? []
+    : ["title", "category", "description", "basePrice", "estimatedDuration", "serviceMode", "serviceArea"];
+  for (const field of required) {
+    if (input[field] === undefined || input[field] === "") return `${field} is required`;
+  }
+  if (input.category !== undefined && !SERVICE_CATEGORIES.includes(input.category as ServiceCategory)) {
+    return `category must be one of: ${SERVICE_CATEGORIES.join(", ")}`;
+  }
+  if (input.serviceMode !== undefined && !SERVICE_MODES.includes(input.serviceMode as ServiceMode)) {
+    return `serviceMode must be one of: ${SERVICE_MODES.join(", ")}`;
+  }
+  if (input.basePrice !== undefined && (typeof input.basePrice !== "number" || input.basePrice <= 0)) {
+    return "basePrice must be a number greater than 0";
+  }
+  return null;
+}
+
+function pickEditable(body: Record<string, unknown>): ServiceInput {
+  const input: ServiceInput = {};
+  for (const field of EDITABLE_FIELDS) {
+    if (body[field] !== undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (input as any)[field] = body[field];
+    }
+  }
+  return input;
+}
+
+/** Load a service and enforce technician ownership. Returns null after responding. */
+async function getOwnedService(
+  req: Request,
+  res: Response,
+): Promise<Service | null> {
+  const objectId = parseObjectId(req.params.id as string);
+  if (!objectId) {
+    res.status(404).json({ success: false, message: "Service not found" });
+    return null;
+  }
+  const service = await getServicesCollection().findOne({ _id: objectId });
+  if (!service) {
+    res.status(404).json({ success: false, message: "Service not found" });
+    return null;
+  }
+  if (service.technicianEmail !== req.user?.email) {
+    res.status(403).json({ success: false, message: "You can only manage your own services" });
+    return null;
+  }
+  return service;
+}
+
+/** POST /api/services — technician only; forced pending approval. */
+export async function createService(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const input = pickEditable(req.body as Record<string, unknown>);
+    const error = validateServiceInput(input, { partial: false });
+    if (error) {
+      res.status(400).json({ success: false, message: error });
+      return;
+    }
+
+    const service: Service = {
+      title: input.title as string,
+      category: input.category as ServiceCategory,
+      description: input.description as string,
+      image: input.image ?? "",
+      basePrice: input.basePrice as number,
+      estimatedDuration: input.estimatedDuration as string,
+      serviceMode: input.serviceMode as ServiceMode,
+      serviceArea: input.serviceArea as string,
+      technicianId: req.user?.userId,
+      technicianName: req.user?.name ?? "",
+      technicianEmail: req.user?.email ?? "",
+      approvalStatus: "pending",
+      isAvailable: true,
+      createdAt: new Date(),
+    };
+
+    const result = await getServicesCollection().insertOne(service);
+    const created = await getServicesCollection().findOne({ _id: result.insertedId });
+    res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** GET /api/services/my — technician's own services (any approval status). */
+export async function getMyServices(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const services = await getServicesCollection()
+      .find({ technicianEmail: req.user?.email })
+      .sort({ createdAt: -1 })
+      .toArray();
+    res.status(200).json({ success: true, data: services });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** PATCH /api/services/:id — owner only; resets approvalStatus to pending. */
+export async function updateService(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const existing = await getOwnedService(req, res);
+    if (!existing) return;
+
+    const input = pickEditable(req.body as Record<string, unknown>);
+    const error = validateServiceInput(input, { partial: true });
+    if (error) {
+      res.status(400).json({ success: false, message: error });
+      return;
+    }
+
+    const updated = await getServicesCollection().findOneAndUpdate(
+      { _id: existing._id },
+      { $set: { ...input, approvalStatus: "pending" as const } },
+      { returnDocument: "after" },
+    );
+    res.status(200).json({ success: true, data: updated });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** PATCH /api/services/:id/availability — owner only; sets or toggles isAvailable. */
+export async function toggleServiceAvailability(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const existing = await getOwnedService(req, res);
+    if (!existing) return;
+
+    const requested = (req.body as { isAvailable?: unknown })?.isAvailable;
+    const nextValue = typeof requested === "boolean" ? requested : !existing.isAvailable;
+
+    const updated = await getServicesCollection().findOneAndUpdate(
+      { _id: existing._id },
+      { $set: { isAvailable: nextValue } },
+      { returnDocument: "after" },
+    );
+    res.status(200).json({ success: true, data: updated });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** DELETE /api/services/:id — owner only. */
+export async function deleteService(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const existing = await getOwnedService(req, res);
+    if (!existing) return;
+
+    await getServicesCollection().deleteOne({ _id: existing._id });
+    res.status(200).json({ success: true, message: "Service deleted successfully" });
   } catch (err) {
     next(err);
   }
