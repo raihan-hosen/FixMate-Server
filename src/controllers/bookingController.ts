@@ -1,7 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 import { ObjectId } from "mongodb";
 import { getBookingsCollection, getServicesCollection } from "../config/db.js";
-import type { Booking } from "../types/models.js";
+import type { Booking, BookingStatus } from "../types/models.js";
 
 const ACTIVE_STATUSES: Booking["status"][] = ["requested", "accepted", "in-progress"];
 
@@ -172,6 +172,100 @@ export async function cancelBooking(req: Request, res: Response, next: NextFunct
     const updated = await getBookingsCollection().findOneAndUpdate(
       { _id: booking._id },
       { $set: { status: "cancelled" as const, updatedAt: new Date() } },
+      { returnDocument: "after" },
+    );
+    res.status(200).json({ success: true, data: updated });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ----- Technician-protected handlers ---------------------------------------
+
+const ALL_STATUSES: BookingStatus[] = [
+  "requested",
+  "accepted",
+  "rejected",
+  "in-progress",
+  "completed",
+  "cancelled",
+];
+
+/** Strict pipeline: only these transitions are legal; terminal states have none. */
+const ALLOWED_TRANSITIONS: Record<BookingStatus, BookingStatus[]> = {
+  requested: ["accepted", "rejected"],
+  accepted: ["in-progress"],
+  "in-progress": ["completed"],
+  completed: [],
+  cancelled: [],
+  rejected: [],
+};
+
+/** GET /api/bookings/technician — technician's jobs, optional ?status= filter. */
+export async function getTechnicianBookings(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const filter: Record<string, unknown> = { technicianEmail: req.user?.email };
+    const status = req.query.status;
+    if (typeof status === "string" && status) {
+      if (!ALL_STATUSES.includes(status as BookingStatus)) {
+        res.status(400).json({ success: false, message: `Invalid status filter: ${status}` });
+        return;
+      }
+      filter.status = status;
+    }
+
+    const bookings = await getBookingsCollection()
+      .find(filter)
+      .sort({ createdAt: -1 })
+      .toArray();
+    res.status(200).json({ success: true, data: bookings });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** PATCH /api/bookings/:id/status — owner technician only; enforces the transition pipeline. */
+export async function updateBookingStatus(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const booking = await getBookingOr404(req, res);
+    if (!booking) return;
+
+    if (booking.technicianEmail !== req.user?.email) {
+      res.status(403).json({ success: false, message: "You can only update your own bookings" });
+      return;
+    }
+
+    const body = (req.body ?? {}) as { status?: unknown; finalAmount?: unknown };
+    const target = body.status;
+    if (typeof target !== "string" || !ALL_STATUSES.includes(target as BookingStatus)) {
+      res.status(400).json({ success: false, message: "A valid target status is required" });
+      return;
+    }
+
+    if (!ALLOWED_TRANSITIONS[booking.status].includes(target as BookingStatus)) {
+      res.status(400).json({
+        success: false,
+        message: `Invalid status transition: ${booking.status} → ${target}`,
+      });
+      return;
+    }
+
+    let finalAmount = booking.finalAmount;
+    if (body.finalAmount !== undefined) {
+      if (typeof body.finalAmount !== "number" || body.finalAmount <= 0) {
+        res.status(400).json({ success: false, message: "finalAmount must be greater than 0" });
+        return;
+      }
+      finalAmount = body.finalAmount;
+    }
+    if (target === "completed" && !(finalAmount > 0)) {
+      res.status(400).json({ success: false, message: "finalAmount must be greater than 0 to complete a booking" });
+      return;
+    }
+
+    const updated = await getBookingsCollection().findOneAndUpdate(
+      { _id: booking._id },
+      { $set: { status: target as BookingStatus, finalAmount, updatedAt: new Date() } },
       { returnDocument: "after" },
     );
     res.status(200).json({ success: true, data: updated });
