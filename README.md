@@ -1,6 +1,6 @@
 # FixMate Server
 
-Express + TypeScript + Mongoose. Independent Git repository. See `ARCHITECTURE.md`.
+Express + TypeScript + MongoDB native driver. Independent Git repository. See `ARCHITECTURE.md`.
 
 ```bash
 cp .env.example .env

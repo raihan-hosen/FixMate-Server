@@ -2,11 +2,11 @@
 
 Two independent repositories: `client/` (Next.js, port 3000) and `server/` (Express, port 5000). No monorepo workspace or shared root lockfile.
 
-## MongoDB collections (app data, via Mongoose)
+## MongoDB collections (app data, via native driver — see `src/config/db.ts`, `src/types/models.ts`)
 
 | Collection | Purpose |
 |---|---|
-| `users` | App profiles linked to an auth user — role, display name, phone, avatar, address. |
+| `user` | BetterAuth users plus FixMate profile fields — role, phone, area, bio, image. |
 | `services` | Bookable services offered by providers — title, description, price, duration, category, images, availability. |
 | `bookings` | A user's booking of a service — service/provider refs, scheduled time, status, notes. |
 | `payments` | Payment records per booking — amount, currency, Stripe payment-intent/charge IDs, status, timestamps. |

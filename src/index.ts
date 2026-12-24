@@ -1,7 +1,7 @@
 import cors from "cors";
 import dotenv from "dotenv";
 import express from "express";
-import mongoose from "mongoose";
+import { connectDB } from "./config/db.js";
 
 dotenv.config();
 
@@ -21,18 +21,22 @@ app.get("/api/health", (_req, res) => {
   res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
 });
 
-const MONGODB_URI = process.env.MONGODB_URI;
-if (MONGODB_URI) {
-  mongoose
-    .connect(MONGODB_URI, { dbName: process.env.DB_NAME ?? "fixmate" })
-    .then(() => console.log("Connected to MongoDB"))
-    .catch((err) => console.error("MongoDB connection failed:", err));
-} else {
-  console.warn("MONGODB_URI not set — skipping MongoDB connection");
+async function start(): Promise<void> {
+  if (process.env.MONGODB_URI) {
+    try {
+      await connectDB();
+    } catch (err) {
+      console.error("MongoDB connection failed:", err);
+    }
+  } else {
+    console.warn("MONGODB_URI not set — skipping MongoDB connection");
+  }
+
+  app.listen(PORT, () => {
+    console.log(`FixMate server listening on http://localhost:${PORT}`);
+  });
 }
 
-app.listen(PORT, () => {
-  console.log(`FixMate server listening on http://localhost:${PORT}`);
-});
+void start();
 
 export default app;
