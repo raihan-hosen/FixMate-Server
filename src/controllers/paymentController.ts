@@ -2,7 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 import { ObjectId } from "mongodb";
 import type Stripe from "stripe";
 import { getBookingsCollection, getPaymentsCollection } from "../config/db.js";
-import { getStripe } from "../config/stripe.js";
+import { getStripe, getWebhookSecret } from "../config/stripe.js";
 import type { Booking, Payment } from "../types/models.js";
 
 function parseObjectId(id: string): ObjectId | null {
@@ -209,6 +209,51 @@ export async function getMyPayments(req: Request, res: Response, next: NextFunct
       .sort({ paidAt: -1 })
       .toArray();
     res.status(200).json({ success: true, data: payments });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * POST /api/payments/webhook — Stripe webhook (raw body, signature-verified).
+ * Mounted in app.ts BEFORE express.json() so the raw bytes are intact for
+ * stripe.webhooks.constructEvent. Runs the same idempotent savePaidPayment
+ * helper as the verify endpoint, so verify + webhook can never double-record.
+ */
+export async function handleStripeWebhook(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const signature = req.headers["stripe-signature"];
+    if (typeof signature !== "string" || !signature) {
+      res.status(400).json({ success: false, message: "Missing stripe-signature header" });
+      return;
+    }
+
+    let event: Stripe.Event;
+    try {
+      event = getStripe().webhooks.constructEvent(req.body as Buffer, signature, getWebhookSecret());
+    } catch (err) {
+      console.error("Stripe webhook signature verification failed:", (err as Error).message);
+      res.status(400).json({ success: false, message: "Invalid webhook signature" });
+      return;
+    }
+
+    switch (event.type) {
+      case "checkout.session.completed": {
+        const session = event.data.object as Stripe.Checkout.Session;
+        if (session.payment_status === "paid") {
+          await savePaidPayment(session);
+        }
+        break;
+      }
+      case "checkout.session.expired":
+        // Nothing to record — the booking simply remains unpaid.
+        break;
+      default:
+        // Unhandled event types are acknowledged so Stripe stops retrying.
+        break;
+    }
+
+    res.status(200).json({ success: true, received: true });
   } catch (err) {
     next(err);
   }

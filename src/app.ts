@@ -3,6 +3,7 @@ import express from "express";
 import { errorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
 import bookingRoutes from "./routes/bookingRoutes.js";
 import paymentRoutes from "./routes/paymentRoutes.js";
+import { handleStripeWebhook } from "./controllers/paymentController.js";
 import serviceRoutes from "./routes/serviceRoutes.js";
 
 const app = express();
@@ -14,6 +15,9 @@ app.use(
     credentials: true,
   }),
 );
+// Webhook must receive the raw body for signature verification — mount BEFORE express.json().
+app.post("/api/payments/webhook", express.raw({ type: "application/json" }), handleStripeWebhook);
+
 app.use(express.json());
 
 app.get("/api/health", (_req, res) => {
