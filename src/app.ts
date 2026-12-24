@@ -9,11 +9,17 @@ import serviceRoutes from "./routes/serviceRoutes.js";
 import userRoutes from "./routes/userRoutes.js";
 
 const app = express();
-const CLIENT_URL = process.env.CLIENT_URL ?? "http://localhost:3000";
+
+// CLIENT_URL may contain a single origin or a comma-separated list of
+// allowed origins (e.g. for local dev + production domain).
+const CLIENT_URLS = (process.env.CLIENT_URL ?? "http://localhost:3000")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
 
 app.use(
   cors({
-    origin: CLIENT_URL,
+    origin: CLIENT_URLS,
     credentials: true,
   }),
 );
