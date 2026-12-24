@@ -91,6 +91,8 @@ export interface Booking {
   preferredDate: Date;
   problemDescription: string;
   status: BookingStatus;
+  /** Stable idempotency key for imported/seeded bookings (optional in app flow). */
+  seedKey?: string;
   finalAmount: number;
   paymentStatus: BookingPaymentStatus;
   createdAt?: Date;
