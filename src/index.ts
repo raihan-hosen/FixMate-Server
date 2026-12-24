@@ -2,6 +2,7 @@ import cors from "cors";
 import dotenv from "dotenv";
 import express from "express";
 import { connectDB } from "./config/db.js";
+import { errorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
 
 dotenv.config();
 
@@ -20,6 +21,9 @@ app.use(express.json());
 app.get("/api/health", (_req, res) => {
   res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
 });
+
+app.use(notFoundHandler);
+app.use(errorHandler);
 
 async function start(): Promise<void> {
   if (process.env.MONGODB_URI) {
