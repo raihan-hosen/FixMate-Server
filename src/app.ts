@@ -1,5 +1,6 @@
 import cors from "cors";
 import express from "express";
+import { connectDB } from "./config/db.js";
 import { errorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
 import bookingRoutes from "./routes/bookingRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
@@ -9,6 +10,16 @@ import serviceRoutes from "./routes/serviceRoutes.js";
 import userRoutes from "./routes/userRoutes.js";
 
 const app = express();
+
+// Ensure MongoDB is connected before handling requests (required for serverless/Vercel).
+app.use(async (_req, _res, next) => {
+  try {
+    if (process.env.MONGODB_URI) await connectDB();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 
 // CLIENT_URL may contain a single origin or a comma-separated list of
 // allowed origins (e.g. for local dev + production domain).

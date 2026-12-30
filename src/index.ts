@@ -22,6 +22,15 @@ async function start(): Promise<void> {
   });
 }
 
-void start();
+// Only start the HTTP listener when run directly (local dev / node dist/index.js).
+// On Vercel serverless the app is imported and served as a handler.
+const isDirectRun =
+  process.argv[1] &&
+  (process.argv[1].endsWith("index.ts") ||
+    process.argv[1].endsWith("index.js"));
+
+if (isDirectRun && !process.env.VERCEL) {
+  void start();
+}
 
 export default app;
